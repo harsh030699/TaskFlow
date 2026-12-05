@@ -1,5 +1,14 @@
-from fastapi import FastAPI, HTTPException
-from app.schemas import TaskCreate, TaskResponse, TaskUpdate
+from fastapi import FastAPI, HTTPException, Depends
+from sqlalchemy.orm import Session
+
+from app.database import engine, Base, get_db
+from app.models import Task
+from app.schemas import TaskCreate, TaskUpdate, TaskResponse
+
+
+# Create database tables
+Base.metadata.create_all(bind=engine)
+
 
 # Create FastAPI application
 app = FastAPI(
@@ -7,12 +16,6 @@ app = FastAPI(
     description="A smart task management platform",
     version="1.0.0"
 )
-
-# Temporary storage for tasks
-tasks = []
-
-# Automatically generated task ID
-next_task_id = 1
 
 
 # Home API
@@ -24,88 +27,81 @@ def home():
     }
 
 
-# Health Check API
+# Health API
 @app.get("/health")
 def health_check():
-    return {
-        "status": "healthy"
-    }
+    return {"status": "healthy"}
 
 
 # Create Task API
 @app.post("/tasks", response_model=TaskResponse, status_code=201)
-def create_task(task: TaskCreate):
+def create_task(task_data: TaskCreate, db: Session = Depends(get_db)):
 
-    global next_task_id
-
-    new_task = TaskResponse(
-        id=next_task_id,
-        title=task.title,
-        description=task.description,
-        priority=task.priority,
+    new_task = Task(
+        title=task_data.title,
+        description=task_data.description,
+        priority=task_data.priority,
         status="Pending"
     )
 
-    tasks.append(new_task)
-
-    next_task_id += 1
+    db.add(new_task)
+    db.commit()
+    db.refresh(new_task)
 
     return new_task
 
 
 # Get All Tasks API
 @app.get("/tasks", response_model=list[TaskResponse])
-def get_tasks():
-    return tasks
+def get_tasks(db: Session = Depends(get_db)):
+
+    return db.query(Task).all()
 
 
 # Update Task API
 @app.patch("/tasks/{task_id}", response_model=TaskResponse)
-def update_task(task_id: int, task_data: TaskUpdate):
+def update_task(
+    task_id: int,
+    task_data: TaskUpdate,
+    db: Session = Depends(get_db)
+):
 
-    # Find the task using its ID
-    for task in tasks:
+    task = db.query(Task).filter(Task.id == task_id).first()
 
-        if task.id == task_id:
+    if task is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Task not found"
+        )
 
-            # Get only the fields supplied by the user
-            update_data = task_data.model_dump(exclude_unset=True)
+    update_data = task_data.model_dump(exclude_unset=True)
 
-            # Update the task fields
-            updated_task = task.model_copy(update=update_data)
+    for field, value in update_data.items():
+        if value is not None:
+            setattr(task, field, value)
 
-            # Replace the old task with the updated task
-            task_index = tasks.index(task)
-            tasks[task_index] = updated_task
+    db.commit()
+    db.refresh(task)
 
-            return updated_task
-
-    # If task ID does not exist
-    raise HTTPException(
-        status_code=404,
-        detail="Task not found"
-    )
+    return task
 
 
 # Delete Task API
 @app.delete("/tasks/{task_id}")
-def delete_task(task_id: int):
+def delete_task(task_id: int, db: Session = Depends(get_db)):
 
-    # Find the task using its ID
-    for task in tasks:
+    task = db.query(Task).filter(Task.id == task_id).first()
 
-        if task.id == task_id:
+    if task is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Task not found"
+        )
 
-            # Remove the task from the list
-            tasks.remove(task)
+    db.delete(task)
+    db.commit()
 
-            return {
-                "message": "Task deleted successfully",
-                "task_id": task_id
-            }
-
-    # If task ID does not exist
-    raise HTTPException(
-        status_code=404,
-        detail="Task not found"
-    )
+    return {
+        "message": "Task deleted successfully",
+        "task_id": task_id
+    }
